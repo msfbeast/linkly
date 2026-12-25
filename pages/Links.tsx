@@ -39,6 +39,7 @@ const Links: React.FC<LinksProps> = ({
   const [editingLink, setEditingLink] = useState<LinkData | null>(null);
   const [isTagManagerOpen, setIsTagManagerOpen] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const [isBulkImportOpen, setIsBulkImportOpen] = useState(false); // Add state
@@ -76,6 +77,7 @@ const Links: React.FC<LinksProps> = ({
 
       setLinks(storedLinks);
       setFolders(storedFolders);
+      setHasLoaded(true);
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'Failed to load data';
       setError(errorMessage);
@@ -366,7 +368,9 @@ const Links: React.FC<LinksProps> = ({
     return matchesSearch && matchesFolder;
   });
 
-  if (isLoading) {
+  // Only the first load replaces the page: later ones would close the create
+  // window before it can show "Link ready".
+  if (isLoading && !hasLoaded) {
     return (
       <div className="min-h-screen bg-[#ECEBE7] flex items-center justify-center">
         <div className="text-center">
