@@ -46,6 +46,12 @@ describe('vercel.json', () => {
     const { rewrites } = JSON.parse(readFileSync(join(__dirname, '..', '..', 'vercel.json'), 'utf8')) as { rewrites: { source: string; destination: string }[] };
     const appPage = rewrites.find(r => r.destination === '/index.html')!;
 
+    it('serves phones the light link page, not the whole app', () => {
+        const light = rewrites.findIndex(r => r.source === '/go/:code');
+        expect(rewrites[light]?.destination).toBe('/go.html');
+        expect(light).toBeLessThan(rewrites.indexOf(appPage)); // first match wins
+    });
+
     it('never answers a missing app file with a page that browsers would keep for a year', () => {
         expect('/assets/index-old.js').not.toMatch(new RegExp(`^${appPage.source}$`));
         expect('/dashboard').toMatch(new RegExp(`^${appPage.source}$`));

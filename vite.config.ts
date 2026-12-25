@@ -1,15 +1,17 @@
 import path from 'path';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
+import { linkPage } from './go/buildLinkPage';
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', '');
+export default defineConfig(() => {
+  // The commit being built, so reported errors say which release they're from.
+  const release = { __APP_RELEASE__: JSON.stringify((process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 12)) };
   return {
     server: {
       port: 3000,
       host: '0.0.0.0',
     },
-    plugins: [react()],
+    plugins: [react(), linkPage(release)],
     build: {
       rollupOptions: {
         output: {
@@ -29,10 +31,7 @@ export default defineConfig(({ mode }) => {
     },
     // SECURITY: Never inline GEMINI_API_KEY (or any secret) into the client
     // bundle via `define`. All AI calls go through /api/ai/* server endpoints.
-    // The commit being built, so reported errors say which release they're from.
-    define: {
-      __APP_RELEASE__: JSON.stringify((process.env.VERCEL_GIT_COMMIT_SHA || '').slice(0, 12)),
-    },
+    define: release,
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),

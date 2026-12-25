@@ -5,8 +5,7 @@ import { supabaseAdapter } from '../services/storage/supabaseAdapter';
 import { isSupabaseConfigured } from '../services/storage/supabaseClient';
 import { getLinkByCode as getLocalLinkByCode, incrementClicks } from '../services/storageService';
 import { safeNavigationUrl, safeWebUrl } from '../utils/safeUrl';
-import { getAppDeepLink } from '../utils/appDeepLinking';
-import { detectDeviceModel } from '../services/userAgentParser';
+import { openDestination, sendClick } from '../utils/openLink';
 
 import { useParams } from 'react-router-dom';
 import PublicCard from '../components/PublicCard';
@@ -120,65 +119,12 @@ const Redirect: React.FC<RedirectProps> = ({ code: propCode }) => {
     fetchLink();
   }, [code]);
 
-  /**
-   * Browser details for analytics. The IP, location and visitor IDs are
-   * worked out server-side by /api/track from the request itself.
-   */
-  const captureDeviceFingerprint = () => {
-    const ua = navigator.userAgent || '';
-    return {
-      userAgent: ua,
-      referrer: document.referrer || '',
-      screenWidth: window.screen?.width,
-      screenHeight: window.screen?.height,
-      colorDepth: window.screen?.colorDepth,
-      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-      language: navigator.language,
-      platform: navigator.platform,
-      cookiesEnabled: navigator.cookieEnabled,
-      doNotTrack: navigator.doNotTrack === '1',
-      deviceModel: detectDeviceModel(ua), // Detailed device model (e.g. iPhone 15)
-    };
-  };
-
-  /**
-   * Records a click through /api/track (same origin), retrying once.
-   * Clicks are only ever written server-side: the database no longer
-   * accepts click rows from browsers, which let anyone inflate counts.
-   * If both attempts fail the click goes uncounted; the redirect is
-   * never held up.
-   */
   const recordClick = async (link: LinkData, destinationUrl?: string): Promise<void> => {
     if (!isSupabaseConfigured()) {
       incrementClicks(link.id); // local-only mode (no backend)
       return;
     }
-    // Same id on both attempts. On phones the redirect right after this
-    // often makes the first (keepalive) request look failed although it
-    // reached the server; the retry then counted the click a second time
-    // (~1 in 5 mobile clicks). The server stores an id only once.
-    const eventId = typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : undefined;
-    const body = JSON.stringify({
-      linkId: link.id,
-      eventId,
-      destinationUrl, // Pass destination URL for A/B testing
-      ...captureDeviceFingerprint(),
-    });
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const response = await fetch('/api/track', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          keepalive: true,
-          body,
-        });
-        // 4xx (bad link id, unknown link) won't succeed on retry.
-        if (response.ok || (response.status >= 400 && response.status < 500)) return;
-      } catch {
-        // network error: retry once
-      }
-    }
-    console.warn('[Click Tracking] /api/track unavailable; click not recorded');
+    await sendClick(link.id, destinationUrl);
   };
 
   const processRedirect = async (link: LinkData) => {
@@ -258,53 +204,7 @@ const Redirect: React.FC<RedirectProps> = ({ code: propCode }) => {
 
     setDestination(finalUrl);
 
-    // Record click with full metadata capture before redirect
-    recordClick(link, finalUrl).catch(err => {
-      console.error('Click recording failed:', err);
-    });
-
-    // Smart App Redirect
-    // Try to detect if we can open an app directly
-    const deepLink = safeNavigationUrl(getAppDeepLink(finalUrl, navigator.userAgent));
-
-    if (deepLink) {
-
-      setRedirectMsg("Opening the app…");
-
-      // Try to open the app
-      // For Intent URIs (Android), replace() is often cleaner and matches competitor logic
-      if (deepLink.startsWith('intent://')) {
-        window.location.replace(deepLink);
-      } else {
-        window.location.href = deepLink;
-      }
-
-      // Fallback to web URL ONLY if the app didn't open.
-      // If the app opens, the page is backgrounded — cancel the fallback so
-      // returning users aren't redirected a second time (double-fires clicks
-      // and can clobber affiliate attribution).
-      const fallbackTimer = setTimeout(() => {
-        window.location.replace(finalUrl);
-      }, 2500);
-
-      const cleanup = () => {
-        clearTimeout(fallbackTimer);
-        document.removeEventListener('visibilitychange', onVisibilityChange);
-        window.removeEventListener('pagehide', cleanup);
-        window.removeEventListener('blur', cleanup);
-      };
-      const onVisibilityChange = () => {
-        if (document.hidden) cleanup();
-      };
-      document.addEventListener('visibilitychange', onVisibilityChange);
-      window.addEventListener('pagehide', cleanup);
-      window.addEventListener('blur', cleanup);
-    } else {
-      // Standard Redirect
-      setTimeout(() => {
-        window.location.replace(finalUrl);
-      }, 800);
-    }
+    if (openDestination(finalUrl, recordClick(link, finalUrl))) setRedirectMsg("Opening the app…");
   };
 
   const handlePasswordSubmit = async (e: React.FormEvent) => {
