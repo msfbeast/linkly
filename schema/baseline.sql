@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS public.bio_view_daily (
     views integer DEFAULT 0 NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS public.click_daily (
+    link_id uuid NOT NULL,
+    dim text NOT NULL,
+    val text NOT NULL,
+    val2 text DEFAULT ''::text NOT NULL,
+    day date NOT NULL,
+    clicks bigint NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS public.click_events (
     id uuid DEFAULT gen_random_uuid() NOT NULL,
     link_id uuid,
@@ -408,6 +417,7 @@ ALTER TABLE ONLY public.app_recommendations ADD CONSTRAINT app_recommendations_p
 ALTER TABLE ONLY public.bio_profiles ADD CONSTRAINT bio_profiles_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.bio_profiles ADD CONSTRAINT bio_profiles_handle_key UNIQUE (handle);
 ALTER TABLE ONLY public.bio_view_daily ADD CONSTRAINT bio_view_daily_pkey PRIMARY KEY (profile_id, day);
+ALTER TABLE ONLY public.click_daily ADD CONSTRAINT click_daily_pkey PRIMARY KEY (link_id, dim, val, val2, day);
 ALTER TABLE ONLY public.click_events ADD CONSTRAINT click_events_pkey PRIMARY KEY (id);
 ALTER TABLE ONLY public.click_rollup_state ADD CONSTRAINT click_rollup_state_pkey PRIMARY KEY (key);
 ALTER TABLE ONLY public.click_rollups ADD CONSTRAINT click_rollups_pkey PRIMARY KEY (link_id, dim, val, val2, bucket);
@@ -699,6 +709,45 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.backfill_click_daily()
+ RETURNS text
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  cutoff timestamptz;
+  done_until timestamptz;
+  start_at timestamptz := date_trunc('day', now() - interval '100 days');
+  chunk_end timestamptz;
+  n bigint;
+BEGIN
+  SELECT at INTO cutoff FROM public.click_rollup_state WHERE key = 'daily_trigger_started';
+  IF cutoff IS NULL THEN RAISE EXCEPTION 'click_daily trigger not installed'; END IF;
+  SELECT at INTO done_until FROM public.click_rollup_state WHERE key = 'daily_backfilled_until';
+  done_until := greatest(coalesce(done_until, start_at), start_at);
+  IF done_until >= cutoff THEN RETURN 'done'; END IF;
+
+  chunk_end := least(done_until + interval '20 days', cutoff);
+
+  INSERT INTO public.click_daily AS d (link_id, dim, val, val2, day, clicks)
+  SELECT ce.link_id, x.dim, x.val, x.val2, (ce.timestamp AT TIME ZONE 'UTC')::date, count(*)
+  FROM public.click_events ce
+  CROSS JOIN LATERAL public.click_rollup_rows(ce) x
+  WHERE ce.timestamp >= done_until AND ce.timestamp < chunk_end
+    AND x.dim = ANY (public.click_daily_dims())
+  GROUP BY 1, 2, 3, 4, 5
+  ON CONFLICT (link_id, dim, val, val2, day) DO UPDATE SET clicks = d.clicks + EXCLUDED.clicks;
+  GET DIAGNOSTICS n = ROW_COUNT;
+
+  INSERT INTO public.click_rollup_state (key, at) VALUES ('daily_backfilled_until', chunk_end)
+  ON CONFLICT (key) DO UPDATE SET at = EXCLUDED.at;
+
+  RETURN to_char(done_until, 'YYYY-MM-DD') || '..' || to_char(chunk_end, 'YYYY-MM-DD') || ': ' || n || ' rows';
+END;
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.backfill_click_rollups(p_month date)
  RETURNS text
  LANGUAGE plpgsql
@@ -829,6 +878,15 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.click_daily_dims()
+ RETURNS text[]
+ LANGUAGE sql
+ IMMUTABLE
+AS $function$
+  SELECT ARRAY['country', 'city', 'device', 'os', 'browser', 'referrer', 'model']
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.click_rollup_rows(ce public.click_events)
  RETURNS TABLE(dim text, val text, val2 text, bucket timestamp with time zone)
  LANGUAGE sql
@@ -923,6 +981,12 @@ BEGIN
   SELECT NEW.link_id, x.dim, x.val, x.val2, x.bucket, 1
   FROM public.click_rollup_rows(NEW) x
   ON CONFLICT (link_id, dim, val, val2, bucket) DO UPDATE SET clicks = r.clicks + 1;
+
+  INSERT INTO public.click_daily AS d (link_id, dim, val, val2, day, clicks)
+  SELECT NEW.link_id, x.dim, x.val, x.val2, (NEW.timestamp AT TIME ZONE 'UTC')::date, 1
+  FROM public.click_rollup_rows(NEW) x
+  WHERE x.dim = ANY (public.click_daily_dims())
+  ON CONFLICT (link_id, dim, val, val2, day) DO UPDATE SET clicks = d.clicks + 1;
 
   IF NEW.link_id IS NOT NULL AND NEW.visitor_id IS NOT NULL THEN
     INSERT INTO public.click_visitors (link_id, visitor_id)
@@ -1770,6 +1834,46 @@ END;
 $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.get_user_breakdowns(p_days integer)
+ RETURNS json
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO 'public'
+AS $function$
+DECLARE
+  uid uuid := auth.uid();
+  since date := (now() AT TIME ZONE 'UTC')::date - (least(greatest(coalesce(p_days, 30), 1), 100) - 1);
+BEGIN
+  IF uid IS NULL THEN
+    RAISE EXCEPTION 'Sign in to see analytics' USING ERRCODE = '42501';
+  END IF;
+
+  RETURN (
+    WITH b AS (
+      SELECT d.dim, d.val, d.val2, sum(d.clicks)::bigint AS n
+      FROM public.click_daily d
+      JOIN public.links l ON l.id = d.link_id
+      WHERE l.user_id = uid AND d.day >= since
+      GROUP BY d.dim, d.val, d.val2
+    ),
+    ranked AS (
+      SELECT b.*, row_number() OVER (PARTITION BY b.dim ORDER BY b.n DESC, b.val) AS rk FROM b
+    )
+    SELECT json_build_object(
+      'days', least(greatest(coalesce(p_days, 30), 1), 100),
+      'countries', coalesce((SELECT json_agg(json_build_object('country', val, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'country' AND rk <= 20), '[]'),
+      'cities', coalesce((SELECT json_agg(json_build_object('city', val, 'country', val2, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'city' AND rk <= 20), '[]'),
+      'devices', coalesce((SELECT json_agg(json_build_object('device', val, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'device' AND rk <= 10), '[]'),
+      'os', coalesce((SELECT json_agg(json_build_object('os', val, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'os' AND rk <= 10), '[]'),
+      'browsers', coalesce((SELECT json_agg(json_build_object('browser', val, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'browser' AND rk <= 10), '[]'),
+      'referrers', coalesce((SELECT json_agg(json_build_object('referrer', val, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'referrer' AND rk <= 10), '[]'),
+      'models', coalesce((SELECT json_agg(json_build_object('model', val, 'clickCount', n) ORDER BY rk) FROM ranked WHERE dim = 'model' AND rk <= 10), '[]')
+    )
+  );
+END;
+$function$
+;
+
 CREATE OR REPLACE FUNCTION public.get_user_browser_breakdown(p_user_id uuid)
  RETURNS TABLE(browser text, click_count bigint)
  LANGUAGE plpgsql
@@ -2449,6 +2553,17 @@ BEGIN
   GROUP BY ce.link_id, x.dim, x.val, x.val2, x.bucket;
   GET DIAGNOSTICS n = ROW_COUNT;
 
+  DELETE FROM public.click_daily WHERE link_id = p_link_id;
+
+  INSERT INTO public.click_daily (link_id, dim, val, val2, day, clicks)
+  SELECT ce.link_id, x.dim, x.val, x.val2, (ce.timestamp AT TIME ZONE 'UTC')::date, count(*)
+  FROM public.click_events ce
+  CROSS JOIN LATERAL public.click_rollup_rows(ce) x
+  WHERE ce.link_id = p_link_id
+    AND ce.timestamp >= now() - interval '100 days'
+    AND x.dim = ANY (public.click_daily_dims())
+  GROUP BY 1, 2, 3, 4, 5;
+
   INSERT INTO public.click_visitors (link_id, visitor_id)
   SELECT DISTINCT ce.link_id, ce.visitor_id
   FROM public.click_events ce
@@ -2683,6 +2798,7 @@ CREATE OR REPLACE VIEW public.click_stats_daily WITH (security_invoker=true) AS
 CREATE INDEX idx_analytics_summary_date ON public.analytics_daily_summary USING btree (date);
 CREATE INDEX idx_analytics_summary_link_date ON public.analytics_daily_summary USING btree (link_id, date);
 CREATE INDEX idx_share_tokens_token ON public.analytics_share_tokens USING btree (token);
+CREATE INDEX click_daily_day_idx ON public.click_daily USING btree (day);
 CREATE INDEX idx_click_events_link_id ON public.click_events USING btree (link_id);
 CREATE INDEX idx_click_events_link_timestamp ON public.click_events USING btree (link_id, "timestamp" DESC);
 CREATE INDEX idx_click_events_timestamp ON public.click_events USING btree ("timestamp");
@@ -2728,6 +2844,7 @@ ALTER TABLE ONLY public.api_keys ADD CONSTRAINT api_keys_user_id_fkey FOREIGN KE
 ALTER TABLE ONLY public.app_recommendations ADD CONSTRAINT app_recommendations_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.bio_profiles ADD CONSTRAINT bio_profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.bio_view_daily ADD CONSTRAINT bio_view_daily_profile_id_fkey FOREIGN KEY (profile_id) REFERENCES public.bio_profiles(id) ON DELETE CASCADE;
+ALTER TABLE ONLY public.click_daily ADD CONSTRAINT click_daily_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.links(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.click_events ADD CONSTRAINT click_events_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.links(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.click_rollups ADD CONSTRAINT click_rollups_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.links(id) ON DELETE CASCADE;
 ALTER TABLE ONLY public.click_visitors ADD CONSTRAINT click_visitors_link_id_fkey FOREIGN KEY (link_id) REFERENCES public.links(id) ON DELETE CASCADE;
@@ -2780,6 +2897,7 @@ ALTER TABLE public.api_keys ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.app_recommendations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bio_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.bio_view_daily ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.click_daily ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.click_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.click_rollup_state ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.click_rollups ENABLE ROW LEVEL SECURITY;
@@ -3040,6 +3158,7 @@ REVOKE ALL ON TABLE public.api_keys FROM anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.app_recommendations FROM anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.bio_profiles FROM anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.bio_view_daily FROM anon, authenticated, service_role;
+REVOKE ALL ON TABLE public.click_daily FROM anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.click_events FROM anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.click_rollup_state FROM anon, authenticated, service_role;
 REVOKE ALL ON TABLE public.click_rollups FROM anon, authenticated, service_role;
@@ -3082,6 +3201,7 @@ GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON
 GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.bio_profiles TO authenticated;
 GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.bio_profiles TO service_role;
 GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.bio_view_daily TO service_role;
+GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.click_daily TO service_role;
 GRANT DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.click_events TO service_role;
 GRANT DELETE, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.click_events TO anon;
 GRANT DELETE, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE ON TABLE public.click_events TO authenticated;
@@ -3152,11 +3272,13 @@ REVOKE ALL ON FUNCTION public.admin_moderate_link(p_link_id uuid, p_action text,
 REVOKE ALL ON FUNCTION public.admin_overview(p_search text, p_limit integer) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.admin_recent_errors(p_days integer) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.aggregate_daily_stats(target_date date) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.backfill_click_daily() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.backfill_click_rollups(p_month date) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.can_edit_team(team_uuid uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.can_manage_team(team_uuid uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.check_link_fields() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.claim_guest_link(p_claim_token uuid, p_user_id uuid) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.click_daily_dims() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.click_rollup_rows(ce public.click_events) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.count_click_in_rollups() FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.create_analytics_share_token(p_expires_in_days integer) FROM PUBLIC, anon, authenticated, service_role;
@@ -3177,6 +3299,7 @@ REVOKE ALL ON FUNCTION public.get_public_link(p_short_code text) FROM PUBLIC, an
 REVOKE ALL ON FUNCTION public.get_public_links(p_ids uuid[]) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.get_shared_analytics(p_share_token text) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.get_user_analytics_extras(p_days integer, p_tz text) FROM PUBLIC, anon, authenticated, service_role;
+REVOKE ALL ON FUNCTION public.get_user_breakdowns(p_days integer) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.get_user_browser_breakdown(p_user_id uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.get_user_city_breakdown(p_user_id uuid) FROM PUBLIC, anon, authenticated, service_role;
 REVOKE ALL ON FUNCTION public.get_user_click_stats(p_user_id uuid) FROM PUBLIC, anon, authenticated, service_role;
@@ -3227,6 +3350,7 @@ GRANT EXECUTE ON FUNCTION public.aggregate_daily_stats(target_date date) TO PUBL
 GRANT EXECUTE ON FUNCTION public.aggregate_daily_stats(target_date date) TO anon;
 GRANT EXECUTE ON FUNCTION public.aggregate_daily_stats(target_date date) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.aggregate_daily_stats(target_date date) TO service_role;
+GRANT EXECUTE ON FUNCTION public.backfill_click_daily() TO service_role;
 GRANT EXECUTE ON FUNCTION public.backfill_click_rollups(p_month date) TO service_role;
 GRANT EXECUTE ON FUNCTION public.can_edit_team(team_uuid uuid) TO anon;
 GRANT EXECUTE ON FUNCTION public.can_edit_team(team_uuid uuid) TO authenticated;
@@ -3236,6 +3360,7 @@ GRANT EXECUTE ON FUNCTION public.can_manage_team(team_uuid uuid) TO service_role
 GRANT EXECUTE ON FUNCTION public.check_link_fields() TO service_role;
 GRANT EXECUTE ON FUNCTION public.claim_guest_link(p_claim_token uuid, p_user_id uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.claim_guest_link(p_claim_token uuid, p_user_id uuid) TO service_role;
+GRANT EXECUTE ON FUNCTION public.click_daily_dims() TO service_role;
 GRANT EXECUTE ON FUNCTION public.click_rollup_rows(ce public.click_events) TO service_role;
 GRANT EXECUTE ON FUNCTION public.count_click_in_rollups() TO service_role;
 GRANT EXECUTE ON FUNCTION public.create_analytics_share_token(p_expires_in_days integer) TO authenticated;
@@ -3281,6 +3406,8 @@ GRANT EXECUTE ON FUNCTION public.get_shared_analytics(p_share_token text) TO aut
 GRANT EXECUTE ON FUNCTION public.get_shared_analytics(p_share_token text) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_user_analytics_extras(p_days integer, p_tz text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_user_analytics_extras(p_days integer, p_tz text) TO service_role;
+GRANT EXECUTE ON FUNCTION public.get_user_breakdowns(p_days integer) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.get_user_breakdowns(p_days integer) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_user_browser_breakdown(p_user_id uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.get_user_browser_breakdown(p_user_id uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION public.get_user_city_breakdown(p_user_id uuid) TO authenticated;
