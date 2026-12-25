@@ -163,6 +163,11 @@ const CreateLinkModal: React.FC<CreateLinkModalProps> = ({ isOpen, onClose, onCr
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [createdLinksSuccess, setCreatedLinksSuccess] = useState<LinkData[]>([]);
 
+  // Closed with Escape or a click outside: don't show this link's success screen next time.
+  useEffect(() => {
+    if (!isOpen && createdLinksSuccess.length > 0) resetAndClose();
+  }, [isOpen]);
+
   // Bulk Mode States
   const [bulkUrls, setBulkUrls] = useState('');
 

@@ -205,11 +205,11 @@ const DashboardLayout: React.FC = () => {
             );
             toast.success('Link created successfully!');
             await handleLinksUpdate();
-            setIsModalOpen(false);
         } catch (err) {
             const errorMessage = err instanceof Error ? err.message : 'Failed to create link';
             toast.error(errorMessage);
             console.error('Failed to create link:', err);
+            throw err; // the window shows the error instead of "Link ready"
         }
     };
 
@@ -225,11 +225,11 @@ const DashboardLayout: React.FC = () => {
             );
             toast.success('Links created successfully!');
             await handleLinksUpdate();
-            setIsModalOpen(false);
         } catch (err) {
             const errorMessage = err instanceof Error ? err.message : 'Failed to create links';
             toast.error(errorMessage);
             console.error('Failed to bulk create links:', err);
+            throw err; // the window shows the error instead of "Link ready"
         }
     };
 
@@ -337,14 +337,16 @@ const DashboardLayout: React.FC = () => {
             )}
             <UpgradeModal isOpen={showUpgrade} onClose={() => setShowUpgrade(false)} />
 
-            {/* Global Create Link Modal */}
-            <CreateLinkModal
-                isOpen={isModalOpen}
-                onClose={() => setIsModalOpen(false)}
-                onCreate={handleCreateLink}
-                onUpdate={handleUpdateLink}
-                onBulkCreate={handleBulkCreate}
-            />
+            {/* Dashboard and Links have their own create window; this one serves the other pages. */}
+            {view !== ViewState.DASHBOARD && view !== ViewState.LINKS && (
+                <CreateLinkModal
+                    isOpen={isModalOpen}
+                    onClose={() => setIsModalOpen(false)}
+                    onCreate={handleCreateLink}
+                    onUpdate={handleUpdateLink}
+                    onBulkCreate={handleBulkCreate}
+                />
+            )}
         </div>
     );
 };
