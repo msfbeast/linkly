@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isHybridAppRoute, isShortCodePath } from '../hybridRoutes';
+import missingAsset from '../../api/missing-asset';
 
 // Every route path declared in App.tsx, e.g. '/analytics/:id', '/@:handle', '/dashboard/*'.
 const appRoutes = [...readFileSync(join(__dirname, '..', '..', 'App.tsx'), 'utf8').matchAll(/["'](\/[^"'\s]*)["']/g)]
@@ -38,5 +39,20 @@ describe('isShortCodePath', () => {
         expect(isShortCodePath('/assets/index.js')).toBe(false);
         expect(isShortCodePath('/favicon.ico')).toBe(false);
         expect(isShortCodePath('/a/b')).toBe(false);
+    });
+});
+
+describe('vercel.json', () => {
+    const { rewrites } = JSON.parse(readFileSync(join(__dirname, '..', '..', 'vercel.json'), 'utf8')) as { rewrites: { source: string; destination: string }[] };
+    const appPage = rewrites.find(r => r.destination === '/index.html')!;
+
+    it('never answers a missing app file with a page that browsers would keep for a year', () => {
+        expect('/assets/index-old.js').not.toMatch(new RegExp(`^${appPage.source}$`));
+        expect('/dashboard').toMatch(new RegExp(`^${appPage.source}$`));
+        expect(rewrites.find(r => r.source === '/assets/(.*)')?.destination).toBe('/api/missing-asset');
+
+        const answer = missingAsset();
+        expect(answer.status).toBe(404);
+        expect(answer.headers.get('Cache-Control')).toBe('no-store');
     });
 });

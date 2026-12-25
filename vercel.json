@@ -5,6 +5,10 @@
             "destination": "/api/r/:code"
         },
         {
+            "source": "/assets/(.*)",
+            "destination": "/api/missing-asset"
+        },
+        {
             "source": "/((?!api/|assets/).*)",
             "destination": "/index.html"
         }
