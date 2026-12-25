@@ -1,6 +1,6 @@
-import { createClient, SupabaseClient } from '@supabase/supabase-js';
+import { supabase } from './supabaseClient';
 import { ProductRow, DomainRow } from './mappers';
-import { isShortAmazonUrl, resolveShortUrl, monetizeUrl } from '../../utils/affiliateUtils';
+import { isShortAmazonUrl, resolveShortUrl, monetizeUrl, retagUrl } from '../../utils/affiliateUtils';
 import { AnalyticsRepository } from './repositories/AnalyticsRepository';
 import { AssetRepository } from './repositories/AssetRepository';
 import { BioRepository } from './repositories/BioRepository';
@@ -35,13 +35,6 @@ export type { LinkData, BioProfile, Product, Domain, BioAnalyticsData, UserProfi
 
 // Singleton instance
 let instance: SupabaseAdapter | null = null;
-let supabase: SupabaseClient | null = null;
-
-// Determine if we're on the server
-const isServer = typeof window === 'undefined';
-
-// Helper to check configuration
-const isSupabaseConfigured = () => !!supabase;
 
 import { emailService } from '../emailService';
 import { announceLinkLimit, isLinkLimitError, LinkLimitError } from '../../utils/linkLimit';
@@ -85,37 +78,6 @@ export class SupabaseAdapter {
     if (!supabase) return null;
     const { data: { user } } = await supabase.auth.getUser();
     return user;
-  }
-
-  /**
-   * Configure the Supabase client
-   */
-  configure(supabaseUrl: string, supabaseKey: string) {
-    if (!supabaseUrl || !supabaseKey) {
-      console.warn('Supabase credentials missing');
-      return;
-    }
-
-    try {
-      supabase = createClient(supabaseUrl, supabaseKey, {
-        auth: {
-          persistSession: !isServer,
-          autoRefreshToken: true,
-        },
-      });
-
-      // Configure all repositories
-      this.linkRepo.configure(supabase);
-      this.bioRepo.configure(supabase);
-      this.assetRepo.configure(supabase);
-      this.analyticsRepo.configure(supabase);
-      this.userRepo.configure(supabase);
-      this.teamRepo.configure(supabase);
-      this.miscRepo.configure(supabase);
-
-    } catch (error) {
-      console.error('Failed to initialize Supabase client:', error);
-    }
   }
 
   // ==========================================
@@ -628,38 +590,32 @@ export class SupabaseAdapter {
     };
   }
 
+  /**
+   * Puts newly saved affiliate tags on the user's existing Amazon and
+   * Flipkart links. Only the tag changes; the rest of each address stays.
+   */
   async propagateAffiliateTags(userId: string, amazonTag?: string, flipkartId?: string): Promise<void> {
-    if (!supabase) return;
+    if (!supabase) throw new Error('Database not configured');
 
     const { data: userLinks, error } = await supabase
-        .from('links')
-        .select('*')
-        .eq('user_id', userId);
+      .from('links')
+      .select('id, original_url')
+      .eq('user_id', userId);
 
-    if (error || !userLinks) {
-        console.error('Failed to fetch user links for tag propagation:', error);
-        return;
-    }
+    if (error || !userLinks) throw error ?? new Error('Could not load your links');
 
     const config = { amazonAssociateTag: amazonTag, flipkartAffiliateId: flipkartId };
 
-    for (const row of userLinks) {
-        const originalUrl = row.original_url || '';
-        
-        const isAmazon = /amazon\.(com|in|co\.uk|de|fr|co\.jp|ca|es|it)/i.test(originalUrl) || /amzn\.(to|in)/i.test(originalUrl);
-        const isFlipkart = /flipkart\.com/i.test(originalUrl);
-        
-        if (isAmazon || isFlipkart) {
-            let resolvedUrl = originalUrl;
-            if (isShortAmazonUrl(originalUrl)) {
-                resolvedUrl = await resolveShortUrl(originalUrl);
-            }
-            const monetizedUrl = monetizeUrl(resolvedUrl, config);
-            
-            if (monetizedUrl !== originalUrl) {
-                await this.updateLink(row.id, { originalUrl: monetizedUrl });
-            }
-        }
+    for (const { id, original_url } of userLinks) {
+      const originalUrl: string = original_url || '';
+      // An amzn.to address hides its tag, so it has to be opened up first.
+      const taggedUrl = amazonTag && isShortAmazonUrl(originalUrl)
+        ? monetizeUrl(await resolveShortUrl(originalUrl), config)
+        : retagUrl(originalUrl, config);
+
+      if (taggedUrl !== originalUrl) {
+        await this.updateLink(id, { originalUrl: taggedUrl });
+      }
     }
   }
 }

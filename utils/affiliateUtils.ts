@@ -104,6 +104,28 @@ export const monetizeUrl = (url: string, config: AffiliateConfig): string => {
     }
 };
 
+/**
+ * Puts the tag on a link that already exists and leaves the rest of the
+ * address alone. monetizeUrl also shortens the address, which can drop the
+ * part that picks the colour or storage.
+ */
+export const retagUrl = (url: string, config: AffiliateConfig): string => {
+    try {
+        const urlObj = new URL(url);
+        const onSite = (domain: string) => urlObj.hostname === domain || urlObj.hostname.endsWith(`.${domain}`);
+        const [param, tag] = onSite('flipkart.com')
+            ? ['affid', sanitizeAffiliateId(config.flipkartAffiliateId)]
+            : onSite('amazon.com') || onSite('amazon.in')
+                ? ['tag', sanitizeAffiliateId(config.amazonAssociateTag)]
+                : ['', ''];
+        if (!param || !tag || urlObj.searchParams.get(param) === tag) return url;
+        urlObj.searchParams.set(param, tag);
+        return urlObj.toString();
+    } catch {
+        return url;
+    }
+};
+
 export const isShortAmazonUrl = (url: string): boolean => {
     try {
         const urlObj = new URL(url);

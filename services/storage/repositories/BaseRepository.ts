@@ -12,10 +12,6 @@ export abstract class BaseRepository {
         return !!this.supabase;
     }
 
-    public configure(client: SupabaseClient | null) {
-        this.supabase = client;
-    }
-
     protected get TABLES() {
         return TABLES;
     }
