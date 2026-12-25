@@ -18,6 +18,7 @@ import Pricing from './pages/Pricing';
 import OnboardingTour from './components/OnboardingTour';
 import { TrialCountdown } from './components/TrialCountdown';
 import InstallPrompt from './components/pwa/InstallPrompt';
+import CookieConsent from './components/CookieConsent';
 import Login from './pages/Login';
 import Register from './pages/Register';
 import Redirect from './pages/Redirect';
@@ -87,107 +88,107 @@ const LegacyHashHandler: React.FC = () => {
 const Terms = React.lazy(() => import('./pages/Terms'));
 const Privacy = React.lazy(() => import('./pages/Privacy'));
 const Cookies = React.lazy(() => import('./pages/Cookies'));
-const CookieConsent = React.lazy(() => import('./components/CookieConsent'));
 
 const AnimatedRoutes: React.FC = () => {
   const location = useLocation();
 
   return (
-    <AnimatePresence mode="wait">
-      <Suspense fallback={<LoadingFallback />}>
-        {/* Cookie Consent Banner - Global */}
-        <CookieConsent />
+    <>
+      {/* Outside the Suspense, so pages and redirects never wait for the banner. */}
+      <CookieConsent />
+      <AnimatePresence mode="wait">
+        <Suspense fallback={<LoadingFallback />}>
+          <Routes location={location} key={location.pathname}>
+            {/* Public auth routes */}
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/reset-password" element={<ResetPassword />} />
+            <Route path="/update-password" element={<UpdatePassword />} />
 
-        <Routes location={location} key={location.pathname}>
-          {/* Public auth routes */}
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/reset-password" element={<ResetPassword />} />
-          <Route path="/update-password" element={<UpdatePassword />} />
+            {/* Legal routes */}
+            <Route path="/terms" element={<Terms />} />
+            <Route path="/privacy" element={<Privacy />} />
+            <Route path="/cookies" element={<Cookies />} />
 
-          {/* Legal routes */}
-          <Route path="/terms" element={<Terms />} />
-          <Route path="/privacy" element={<Privacy />} />
-          <Route path="/cookies" element={<Cookies />} />
+            {/* Public Link & Bio Routes */}
+            <Route path="/r/:code" element={<Redirect />} />
+            {/* /unlock serves password/scheduled links — the edge API sends
+                restricted links here because /r/:code is rewritten back to
+                the edge function by vercel.json (redirect loop otherwise). */}
+            <Route path="/unlock/:code" element={<Redirect />} />
+            {/* Mobile short-link visits, handed over by api/r/[code].ts so native apps open */}
+            <Route path="/go/:code" element={<Redirect />} />
+            <Route path="/p/:handle" element={<StorePage />} />
+            {/* /@handle: React Router can't match "@:handle", so take the whole segment. */}
+            <Route path="/:atHandle" element={<AtHandleRoute />} />
 
-          {/* Public Link & Bio Routes */}
-          <Route path="/r/:code" element={<Redirect />} />
-          {/* /unlock serves password/scheduled links — the edge API sends
-              restricted links here because /r/:code is rewritten back to
-              the edge function by vercel.json (redirect loop otherwise). */}
-          <Route path="/unlock/:code" element={<Redirect />} />
-          {/* Mobile short-link visits, handed over by api/r/[code].ts so native apps open */}
-          <Route path="/go/:code" element={<Redirect />} />
-          <Route path="/p/:handle" element={<StorePage />} />
-          {/* /@handle: React Router can't match "@:handle", so take the whole segment. */}
-          <Route path="/:atHandle" element={<AtHandleRoute />} />
+            {/* Store Routes */}
+            <Route path="/claim/:token" element={<ClaimLinkPage />} /> {/* Changed from /claim-link to /claim/:token */}
+            <Route path="/pricing" element={<Pricing />} />
+            <Route path="/report" element={<ReportLink />} />
+            <Route path="/open/:url" element={<SmartRedirect />} /> {/* Moved here from protected */}
+            <Route path="/share/:shareToken" element={<SharedAnalytics />} /> {/* Moved here from protected */}
+            <Route path="/about" element={<AboutPage />} /> {/* Moved here from protected */}
+            <Route path="/api-access" element={<ProtectedRoute><DashboardLayout /></ProtectedRoute>} />
+            <Route path="/" element={<LandingPage />} /> {/* Moved here from protected */}
 
-          {/* Store Routes */}
-          <Route path="/claim/:token" element={<ClaimLinkPage />} /> {/* Changed from /claim-link to /claim/:token */}
-          <Route path="/pricing" element={<Pricing />} />
-          <Route path="/report" element={<ReportLink />} />
-          <Route path="/open/:url" element={<SmartRedirect />} /> {/* Moved here from protected */}
-          <Route path="/share/:shareToken" element={<SharedAnalytics />} /> {/* Moved here from protected */}
-          <Route path="/about" element={<AboutPage />} /> {/* Moved here from protected */}
-          <Route path="/api-access" element={<ProtectedRoute><DashboardLayout /></ProtectedRoute>} />
-          <Route path="/" element={<LandingPage />} /> {/* Moved here from protected */}
+            {/* Protected Routes Group */}
+            {[
+              "/dashboard",
+              "/dashboard/*",
+              "/settings",
+              "/settings/api",
+              "/links",
+              "/bio",
+              "/analytics",
+              "/products",
+              "/affiliate",
+            ].map((path) => (
+              <Route
+                key={path}
+                path={path}
+                element={
+                  <ProtectedRoute>
+                    <DashboardLayout />
+                  </ProtectedRoute>
+                }
+              />
+            ))}
 
-          {/* Protected Routes Group */}
-          {[
-            "/dashboard",
-            "/dashboard/*",
-            "/settings",
-            "/settings/api",
-            "/links",
-            "/bio",
-            "/analytics",
-            "/products",
-            "/affiliate",
-          ].map((path) => (
             <Route
-              key={path}
-              path={path}
+              path="/admin"
+              element={
+                <AdminRoute>
+                  <AdminDashboard />
+                </AdminRoute>
+              }
+            />
+            <Route path="/store/:userId" element={<StorePage />} />
+
+            <Route
+              path="/analytics/:id"
               element={
                 <ProtectedRoute>
-                  <DashboardLayout />
+                  <LinkAnalytics />
                 </ProtectedRoute>
               }
             />
-          ))}
 
-          <Route
-            path="/admin"
-            element={
-              <AdminRoute>
-                <AdminDashboard />
-              </AdminRoute>
-            }
-          />
-          <Route path="/store/:userId" element={<StorePage />} />
+            <Route
+              path="/affiliate-manager"
+              element={
+                <ProtectedRoute>
+                  <AffiliateManager />
+                </ProtectedRoute>
+              }
+            />
 
-          <Route
-            path="/analytics/:id"
-            element={
-              <ProtectedRoute>
-                <LinkAnalytics />
-              </ProtectedRoute>
-            }
-          />
-
-          <Route
-            path="/affiliate-manager"
-            element={
-              <ProtectedRoute>
-                <AffiliateManager />
-              </ProtectedRoute>
-            }
-          />
-
-          {/* Catch-all redirect to landing page */}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Suspense>
-    </AnimatePresence >
+            {/* Catch-all redirect to landing page */}
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </Suspense>
+      </AnimatePresence >
+    </>
   );
 };
 
