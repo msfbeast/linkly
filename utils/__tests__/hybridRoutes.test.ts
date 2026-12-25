@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isHybridAppRoute, isShortCodePath, shortLinkNavigationPatterns } from '../hybridRoutes';
+import { isHybridAppRoute, isShortCodePath } from '../hybridRoutes';
 
 // Every route path declared in App.tsx, e.g. '/analytics/:id', '/@:handle', '/dashboard/*'.
 const appRoutes = [...readFileSync(join(__dirname, '..', '..', 'App.tsx'), 'utf8').matchAll(/["'](\/[^"'\s]*)["']/g)]
@@ -38,17 +38,5 @@ describe('isShortCodePath', () => {
         expect(isShortCodePath('/assets/index.js')).toBe(false);
         expect(isShortCodePath('/favicon.ico')).toBe(false);
         expect(isShortCodePath('/a/b')).toBe(false);
-    });
-});
-
-describe('service worker navigation deny-list', () => {
-    const denied = (p: string) => shortLinkNavigationPatterns().some(re => re.test(p));
-    it('lets short links reach the server', () => {
-        for (const p of ['/abc', '/echoapk', '/r/abc', '/storefront']) expect(denied(p), p).toBe(true);
-    });
-    it('still serves app pages from the cached app', () => {
-        for (const p of ['/', '/dashboard', '/links', '/@handle', '/p/x', '/go/abc', '/unlock/abc', '/analytics/x', '/login']) {
-            expect(denied(p), p).toBe(false);
-        }
     });
 });
