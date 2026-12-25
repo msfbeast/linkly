@@ -9,6 +9,10 @@
             "destination": "/api/missing-asset"
         },
         {
+            "source": "/go/:code",
+            "destination": "/go.html"
+        },
+        {
             "source": "/((?!api/|assets/).*)",
             "destination": "/index.html"
         }
