@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { isHybridAppRoute, isShortCodePath, shortLinkNavigationPatterns } from '../hybridRoutes';
+import { isHybridAppRoute, isShortCodePath } from '../hybridRoutes';
+import missingAsset from '../../api/missing-asset';
 
 // Every route path declared in App.tsx, e.g. '/analytics/:id', '/@:handle', '/dashboard/*'.
 const appRoutes = [...readFileSync(join(__dirname, '..', '..', 'App.tsx'), 'utf8').matchAll(/["'](\/[^"'\s]*)["']/g)]
@@ -41,14 +42,17 @@ describe('isShortCodePath', () => {
     });
 });
 
-describe('service worker navigation deny-list', () => {
-    const denied = (p: string) => shortLinkNavigationPatterns().some(re => re.test(p));
-    it('lets short links reach the server', () => {
-        for (const p of ['/abc', '/echoapk', '/r/abc', '/storefront']) expect(denied(p), p).toBe(true);
-    });
-    it('still serves app pages from the cached app', () => {
-        for (const p of ['/', '/dashboard', '/links', '/@handle', '/p/x', '/go/abc', '/unlock/abc', '/analytics/x', '/login']) {
-            expect(denied(p), p).toBe(false);
-        }
+describe('vercel.json', () => {
+    const { rewrites } = JSON.parse(readFileSync(join(__dirname, '..', '..', 'vercel.json'), 'utf8')) as { rewrites: { source: string; destination: string }[] };
+    const appPage = rewrites.find(r => r.destination === '/index.html')!;
+
+    it('never answers a missing app file with a page that browsers would keep for a year', () => {
+        expect('/assets/index-old.js').not.toMatch(new RegExp(`^${appPage.source}$`));
+        expect('/dashboard').toMatch(new RegExp(`^${appPage.source}$`));
+        expect(rewrites.find(r => r.source === '/assets/(.*)')?.destination).toBe('/api/missing-asset');
+
+        const answer = missingAsset();
+        expect(answer.status).toBe(404);
+        expect(answer.headers.get('Cache-Control')).toBe('no-store');
     });
 });

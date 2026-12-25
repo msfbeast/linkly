@@ -37,16 +37,3 @@ export function isShortCodePath(pathname: string): boolean {
     const segment = pathname.replace(/^\/+|\/+$/g, '');
     return segment.length > 0 && !segment.includes('/') && !segment.includes('.');
 }
-
-/**
- * For the service worker: navigations it must NOT answer with the cached app,
- * so short links reach the server redirect (/r/code and bare /code that
- * isn't an app route).
- */
-export function shortLinkNavigationPatterns(): RegExp[] {
-    const names = HYBRID_APP_ROUTES.map(r => r.slice(1).replace(/[-]/g, '\\-')).join('|');
-    return [
-        /^\/r\/[^/]+\/?$/,
-        new RegExp(`^/(?!(?:${names})(?:/|$))(?!@)[^/.]+/?$`),
-    ];
-}
