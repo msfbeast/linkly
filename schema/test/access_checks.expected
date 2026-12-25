@@ -86,6 +86,12 @@ Alice: rollup breakdown helper directly                       DENIED
 Alice: own clicks counted in rollups                          OK 6
 Alice: own top country from rollups                           OK India 5
 Alice: direct clicks counted as Direct                        OK Direct 6
+anon: read daily clicks                                       DENIED
+Alice: read the daily clicks table directly                   DENIED
+Alice: run the daily clicks backfill                          DENIED
+anon: breakdowns by date                                      DENIED
+Alice: own top country, last 7 days                           OK India 5
+Bob: breakdowns by date show nothing of Alice                 OK []
 anon: link analytics of Alice link                            DENIED
 Bob: link analytics of Alice link                             DENIED
 Alice: own link analytics (7d)                                OK 6
